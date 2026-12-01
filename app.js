@@ -48,7 +48,16 @@ function badges(card) {
 
 // Market price on a tile, once it's been loaded. In the Cards tab it's the price of that exact
 // version (a 1st Edition holo is worth far more than an unlimited one), plus the value of all copies.
-function priceTag(card, mode, version = '', qty = 0) {
+function priceTag(card, mode, version = '', qty = 0, entry = null) {
+  // Cards tab: that copy's version AND condition (or your own value for a graded slab)
+  if (mode === 'collection' && entry) {
+    const v = entryUnitValue(entry);
+    if (v == null) return '';
+    const p = Prices.forVersion(card.id, entry.version);
+    const approx = (Collection.valueOf(entry.key) == null && (condInfo(entry.cond).graded || (p && p.usd == null)));
+    const f = x => (approx ? '≈' : '') + Prices.fmt({ usd: x });
+    return `<div class="price-tag">${f(v)}${qty > 1 ? ` <small>× ${qty} = ${f(v * qty)}</small>` : ''}</div>`;
+  }
   const p = mode === 'collection' ? Prices.forVersion(card.id, version) : Prices.get(card.id);
   if (Prices.value(p) == null) return '';
   return `<div class="price-tag">${Prices.fmt(p)}${mode === 'collection' && qty > 1 ? ` <small>× ${qty} = ${Prices.fmt(p, qty)}</small>` : ''}</div>`;
@@ -71,6 +80,11 @@ function cardTile(card, mode, entry = null) {
       : hasChoice(card) || (card.versions || []).length === 0
         ? `<button class="version-chip unset" data-act="versions">Version not set — choose</button>`
         : '';
+    // Condition of these copies (Near Mint unless set; graded slabs show the grade)
+    if (entry) {
+      const ci = condInfo(entry.cond);
+      versionLine += `<button class="cond-chip${ci.code === 'NM' ? '' : ci.graded ? ' graded' : ' played'}" data-act="cond" title="Condition: ${esc(ci.label)} — tap to change">${esc(ci.graded ? ci.label : ci.label)}</button>`;
+    }
   } else {
     actions = hasChoice(card)
       ? `<button data-act="pick" class="add-btn">+ Add <small>${card.versions.length} versions</small></button>${owned ? `<button data-act="pick" title="Owned versions">×${owned}</button>` : ''}`
@@ -80,7 +94,7 @@ function cardTile(card, mode, entry = null) {
   return `<div class="card" data-id="${esc(card.id)}"${entry ? ` data-key="${esc(entry.key)}"` : ''}>
     <div class="img" data-act="zoom">${imgHtml}${owned && mode !== 'collection' ? `<span class="owned">×${owned}</span>` : ''}</div>
     <div class="meta"><div class="name">${esc(card.name)}</div>
-      <div class="set">${esc(card.setName)} · ${esc(card.localId)}${card.setTotal ? '/' + card.setTotal : ''}</div>${versionLine}${badges(card)}${priceTag(card, mode, entry?.version || '', qtyForPrice)}</div>
+      <div class="set">${esc(card.setName)} · ${esc(card.localId)}${card.setTotal ? '/' + card.setTotal : ''}</div>${versionLine}${badges(card)}${priceTag(card, mode, entry?.version || '', qtyForPrice, entry)}</div>
     <div class="actions">${actions}</div></div>`;
 }
 
@@ -108,9 +122,11 @@ function onGridClick(e, mode) {
   if (act === 'zoom') return openCard(card);
   const refresh = () => { updateCount(); if (mode === 'collection') renderCollection(); else tile.outerHTML = cardTile(card, 'results'); };
   if (act === 'pick' || act === 'versions') return openVersionPicker(card).then(refresh);
+  if (act === 'cond') return openCondition(card, tile.dataset.key).then(refresh);
   if (mode === 'collection') {
-    const [, version] = Collection.parseKey(tile.dataset.key || card.id);
-    Collection.add(card, act === 'inc' ? 1 : -1, version);
+    // + / − change exactly this tile's copies (this version and condition)
+    const key = tile.dataset.key || card.id;
+    Collection.setQty(key, (Collection.data.qty[key] || 0) + (act === 'inc' ? 1 : -1));
     return refresh();
   }
   // Single-version card in search results: add that version directly
@@ -119,7 +135,7 @@ function onGridClick(e, mode) {
   if (act === 'add4') Collection.add(card, 4, only);
   if (act === 'dec') {
     const owned = Collection.versionsOf(card.id).sort((a, b) => b.qty - a.qty)[0];
-    if (owned) Collection.add(card, -1, owned.version);
+    if (owned) Collection.setQty(owned.key, owned.qty - 1);
   }
   refresh();
   if (act.startsWith('add')) toast(`Added ${act === 'add4' ? 4 : 1}× ${card.name}`);
@@ -129,7 +145,8 @@ function onGridClick(e, mode) {
 async function openVersionPicker(card) {
   const dlg = $('#versionPicker');
   const render = () => {
-    const owned = new Map(Collection.versionsOf(card.id).map(v => [v.version, v.qty]));
+    const owned = new Map();
+    for (const v of Collection.versionsOf(card.id)) owned.set(v.version, (owned.get(v.version) || 0) + v.qty);
     const unset = owned.get('') || 0;
     const versions = card.versions?.length ? card.versions : [{ key: 'normal||||', label: 'Normal' }];
     const loaded = !!Prices.get(card.id);
@@ -168,7 +185,7 @@ async function openVersionPicker(card) {
     if (!b || !row) return;
     const v = row.dataset.v;
     if (b.dataset.vp === 'inc') Collection.add(card, 1, v);
-    if (b.dataset.vp === 'dec') Collection.add(card, -1, v);
+    if (b.dataset.vp === 'dec') Collection.removeOne(card, v);
     if (b.dataset.vp === 'move') Collection.moveVersion(card, '', v, 1);
     updateCount();
     render();
@@ -199,10 +216,23 @@ function openCard(card) {
     ${card.hp ? `<p>HP ${card.hp} · ${esc((card.types || []).join('/'))} · Retreat ${card.retreat}${prizes > 1 ? ` · gives up <b>${prizes} Prizes</b>` : ''}</p>` : ''}
     ${card.evolveFrom ? `<p>Evolves from <b>${esc(card.evolveFrom)}</b></p>` : ''}
     ${abil}${atk}${card.effect ? `<p>${esc(card.effect)}</p>` : ''}
-    <p><b>You own: ${Collection.count(card.id)}</b>${Collection.versionsOf(card.id).filter(v => v.version).map(v => ` · ${v.qty}× ${esc(versionName(card, v.version))}`).join("")}</p>`;
+    <p><b>You own: ${Collection.count(card.id)}</b>${Collection.versionsOf(card.id).filter(v => v.version || v.cond !== 'NM').map(v => ` · ${v.qty}× ${esc([versionName(card, v.version), v.cond !== 'NM' ? condInfo(v.cond).label : ''].filter(Boolean).join(', '))}`).join('')}</p>
+    <div class="row"><button class="small" data-modal="wish"><svg class="i"><use href="#i-bookmark"/></svg>${Wishlist.has(card.id) ? 'On your wishlist' : 'Add to wishlist'}</button>${card.setId ? `<button class="small" data-modal="set">Open set ${esc(CardDB.setCode(card.setId))}</button>` : ''}</div>`;
+  $('#modalInfo').dataset.id = card.id;
+  modalCard = card;
   $('#cardModal').showModal();
 }
-$('#cardModal').addEventListener('click', e => { if (e.target.id === 'cardModal') $('#cardModal').close(); });
+let modalCard = null;
+$('#cardModal').addEventListener('click', e => {
+  if (e.target.id === 'cardModal') return $('#cardModal').close();
+  const b = e.target.closest('[data-modal]');
+  if (!b || !modalCard) return;
+  if (b.dataset.modal === 'wish') {
+    if (!Wishlist.has(modalCard.id)) { Wishlist.add(modalCard, 1, '', 'card'); toast(`${modalCard.name} added to your wishlist`); }
+    b.lastChild.textContent = 'On your wishlist';
+  }
+  if (b.dataset.modal === 'set') { $('#cardModal').close(); openSetView(modalCard.setId); }
+});
 
 // ---------- Search ----------
 // One search box that understands:
@@ -775,7 +805,7 @@ function renderCollection() {
   if (leg) list = list.filter(e => e.card.legal[leg]);
   const typeKey = e => (e.card.category === 'Pokemon' ? '0' + (e.card.types[0] || '') : e.card.category === 'Trainer' ? '1' + e.card.trainerType : '2');
   // Value sort needs prices: fetch any missing ones (cached 3 days), then sort again
-  const price = e => Prices.value(Prices.forVersion(e.card.id, e.version)) ?? -1;
+  const price = e => entryUnitValue(e) ?? -1;
   if (sort.startsWith('value')) ensureCollectionPrices();
   list.sort((a, b) => sort === 'qty' ? b.qty - a.qty || a.card.name.localeCompare(b.card.name)
     : sort === 'set' ? a.card.setName.localeCompare(b.card.setName) || (parseInt(a.card.localId) - parseInt(b.card.localId))
@@ -993,6 +1023,13 @@ function renderDeck(deck, host, { editable, saved } = {}) {
       navigator.clipboard?.writeText(lines.join('\n')).then(() => toast('Shopping list copied'), () => toast('Copy failed'));
       return;
     }
+    if (a.dataset.act === 'wish-upgrades') {
+      const up = deckExtras.get(deck)?.upgrades;
+      const buys = (up?.steps || []).flatMap(s => s.adds.filter(x => x.buy > 0 && x.card && !x.card.virtual));
+      for (const x of buys) Wishlist.add(x.card, x.buy, '', 'upgrade');
+      toast(buys.length ? `Added ${buys.length} card${buys.length === 1 ? '' : 's'} to your wishlist` : 'Nothing to buy');
+      return;
+    }
     if (a.dataset.act === 'copy') {
       navigator.clipboard?.writeText(exportDeckText(deck, id => CardDB.setCode(id))).then(() => toast('Deck list copied — paste it into Pokémon TCG Live'), () => toast('Copy failed — select the export text instead'));
     }
@@ -1075,7 +1112,7 @@ function upgradePanel(deck) {
     <p class="hint" style="margin:0 0 8px">Now: turn 2 ${pctS(u.start.t2)}, turn 3 ${pctS(u.start.t3)}${u.start.win != null ? `, vs field ${pctS(u.start.win)}` : ''}. Best value first — each step builds on the one before.</p>
     <ul class="advice">${rows}</ul>
     <p class="hint">Prices are TCGplayer market prices (cheapest printing) and change daily.${u.usedMatchups ? '' : ' Tournament data was unavailable, so only setup speed was used.'}</p>
-    <button data-act="copy-shopping">Copy shopping list</button></div>`;
+    <div class="row"><button data-act="copy-shopping">Copy shopping list</button><button data-act="wish-upgrades"><svg class="i"><use href="#i-bookmark"/></svg>Add to wishlist</button></div></div>`;
 }
 
 async function runUpgrades(deck, rerender) {
@@ -1204,6 +1241,7 @@ $('#statsBtn').addEventListener('click', () => {
   p.hidden = !p.hidden;
   if (!p.hidden) renderStats();
 });
+const GRADE_MIN = 30;
 async function renderStats() {
   const p = $('#statsPanel');
   const entries = Collection.versionEntries(); // per version: a holo and a reverse holo are priced separately
@@ -1211,16 +1249,17 @@ async function renderStats() {
   p.innerHTML = `<div class="panel"><p class="hint">${spin('Loading prices…')}</p></div>`;
   await loadPrices(entries.map(e => e.card.id), (n, t) => { p.innerHTML = `<div class="panel"><p class="hint">${spin(`Loading prices… ${n}/${t}`)}</p></div>`; });
   ValueHistory.record(entries); // today's point on the value chart
-  const val = e => (Prices.value(Prices.forVersion(e.card.id, e.version)) ?? 0);
-  const priced = entries.filter(e => Prices.value(Prices.forVersion(e.card.id, e.version)) != null);
+  const val = e => (entryUnitValue(e) ?? 0);
+  const priced = entries.filter(e => entryUnitValue(e) != null);
   const total = entries.reduce((a, e) => a + val(e) * e.qty, 0);
   const cards = entries.reduce((a, e) => a + e.qty, 0);
   const top = entries.slice().sort((a, b) => val(b) - val(a)).slice(0, 10);
+  const grade = entries.filter(e => e.cond === 'NM' && val(e) >= GRADE_MIN).sort((a, b) => val(b) - val(a)).slice(0, 6);
   // Set completion (unique numbers owned / printed set size)
   const sets = new Map();
   for (const e of entries) {
     if (!e.card.setTotal) continue;
-    const s = sets.get(e.card.setId) || { name: e.card.setName, total: e.card.setTotal, nums: new Set() };
+    const s = sets.get(e.card.setId) || { id: e.card.setId, name: e.card.setName, total: e.card.setTotal, nums: new Set() };
     s.nums.add(e.card.localId); // secret rares (numbered past the set size) count too
     s.total = Math.max(s.total, s.nums.size);
     sets.set(e.card.setId, s);
@@ -1247,12 +1286,13 @@ async function renderStats() {
     </div>
     <div id="valueTrend" class="value-trend">${valueTrendHtml(entries)}</div>
     <div class="stats-cols">
-      <div><h3 class="sub">Most valuable</h3><ol class="value-list">${top.map(e => `<li><span class="vl-name">${esc(e.card.name)} <small>${esc(e.card.setName)}${e.version ? ' · ' + esc(versionName(e.card, e.version)) : ''}${e.qty > 1 ? ` ×${e.qty}` : ''}</small></span><span class="price">${Prices.fmt(Prices.forVersion(e.card.id, e.version))}</span></li>`).join('')}</ol></div>
-      <div><h3 class="sub">Set completion</h3>${setRows.map(s => `<div class="simrow mrow"><span title="${esc(s.name)}">${esc(s.name)}</span><div class="simbar"><i style="width:${Math.max(2, Math.round(s.pct * 100))}%;background:var(--accent-2)"></i></div><b>${Math.round(s.pct * 100)}%</b><small>${s.nums.size}/${s.total}</small></div>`).join('')}</div>
+      <div><h3 class="sub">Most valuable</h3><ol class="value-list">${top.map(e => `<li><span class="vl-name">${esc(e.card.name)} <small>${esc(e.card.setName)}${e.version ? ' · ' + esc(versionName(e.card, e.version)) : ''}${e.cond !== 'NM' ? ' · ' + esc(condInfo(e.cond).label) : ''}${e.qty > 1 ? ` ×${e.qty}` : ''}</small></span><span class="price">${Prices.fmt({ usd: val(e) })}</span></li>`).join('')}</ol>
+        ${grade.length ? `<h3 class="sub">Worth grading?</h3><ul class="missing">${grade.map(e => `<li>${esc(e.card.name)} <small>${esc(e.card.setName)}${e.version ? ' · ' + esc(versionName(e.card, e.version)) : ''}</small><span class="price">${Prices.fmt({ usd: val(e) })}</span></li>`).join('')}</ul><p class="hint">Near Mint cards worth $${GRADE_MIN}+ raw. Grading costs roughly $20–30 a card, so it mostly pays off for valuable, well-centred cards with sharp corners.</p>` : ''}</div>
+      <div><h3 class="sub">Set completion</h3>${setRows.map(s => `<div class="simrow mrow" data-set="${esc(s.id)}" role="button" title="Open ${esc(s.name)}"><span title="${esc(s.name)}">${esc(s.name)}</span><div class="simbar"><i style="width:${Math.max(2, Math.round(s.pct * 100))}%;background:var(--accent-2)"></i></div><b>${Math.round(s.pct * 100)}%</b><small>${s.nums.size}/${s.total}</small></div>`).join('')}</div>
       <div><h3 class="sub">Spare copies to trade</h3>${extras.length ? `<ul class="missing">${extras.map(x => `<li>${x.extra}× ${esc(x.name)}<span class="price">${Prices.fmt({ usd: x.value })}</span></li>`).join('')}</ul><p class="hint">Copies beyond 4 of a card (you can only play 4).</p>` : '<p class="hint">No spare copies beyond a playset of 4.</p>'}
         <h3 class="sub">By rarity</h3><div class="legend">${[...rar].sort((a, b) => b[1] - a[1]).map(([r, n]) => `<span style="--c:var(--accent-2)">${n} ${esc(r)}</span>`).join('')}</div></div>
     </div>
-    <p class="hint">Prices are for the exact version you own (cards with no version set use the cheapest common one). TCGplayer market prices in US dollars; where TCGplayer has none, the Cardmarket euro price is converted (≈) at today’s ECB rate (€1 = $${Prices.eurToUsd.toFixed(4)}). Cached for 3 days. ${entries.length - priced.length ? `${entries.length - priced.length} cards had no price.` : ''}</p>
+    <p class="hint">Prices are for the exact version and condition you own (cards with no version set use the cheapest common one; played copies are discounted: Lightly Played −15%, Moderately −30%, Heavily −50%, Damaged −70%; graded slabs use the value you enter, otherwise the raw price ≈). TCGplayer market prices in US dollars; where TCGplayer has none, the Cardmarket euro price is converted (≈) at today’s ECB rate (€1 = $${Prices.eurToUsd.toFixed(4)}). Cached for 3 days. ${entries.length - priced.length ? `${entries.length - priced.length} cards had no price.` : ''}</p>
   </div>`;
 }
 

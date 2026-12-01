@@ -76,14 +76,30 @@ function mergePayloads(local, cloud, base) {
     else keep = l || c;
     if (keep) decks.push(keep);
   }
+  // Your own slab values: from both, this device's when both set one (only for copies still owned)
+  const values = {};
+  for (const [k, v] of Object.entries({ ...(cloud.collection?.values || {}), ...(local.collection?.values || {}) })) if (qty[k]) values[k] = v;
+  // Wishlist: same rule as decks, item by item
+  const lw = local.wishlist || {}, cw = cloud.wishlist || {}, bw = base?.wish;
+  const wishlist = {};
+  for (const k of new Set([...Object.keys(lw), ...Object.keys(cw)])) {
+    const l = lw[k], c = cw[k];
+    const lh = l && strHash(JSON.stringify(l)), ch = c && strHash(JSON.stringify(c)), bh = bw?.[k];
+    let keep;
+    if (!bw) keep = l || c;
+    else if (lh === bh) keep = c;
+    else if (ch === bh) keep = l;
+    else keep = l || c;
+    if (keep) wishlist[k] = keep;
+  }
   return {
-    v: 1, collection: { cards, qty }, decks,
+    v: 1, collection: { cards, qty, values }, decks, wishlist,
     history: ValueHistory.merge(local.history, cloud.history),
     scanLog: ScanLog.merge(local.scanLog, cloud.scanLog),
     savedAt: new Date().toISOString(),
   };
 }
-const syncSig = p => strHash(sortedJson(p.collection?.qty) + JSON.stringify(p.decks || []) + JSON.stringify(p.history?.value || []) + JSON.stringify((p.scanLog || []).map(e => e.id + e.undone)) + Object.keys(p.history?.prices || {}).length);
+const syncSig = p => strHash(sortedJson(p.collection?.qty) + JSON.stringify(p.decks || []) + JSON.stringify(p.history?.value || []) + JSON.stringify((p.scanLog || []).map(e => e.id + e.undone)) + Object.keys(p.history?.prices || {}).length + JSON.stringify(p.wishlist || {}) + sortedJson(p.collection?.values));
 
 // ---------- Sync ----------
 const Sync = {
@@ -113,10 +129,10 @@ const Sync = {
     });
   },
   payload() {
-    return { v: 1, collection: Collection.data, decks: SavedDecks.list(), history: ValueHistory.load(), scanLog: ScanLog.list(), savedAt: new Date().toISOString() };
+    return { v: 1, collection: Collection.data, decks: SavedDecks.list(), history: ValueHistory.load(), scanLog: ScanLog.list(), wishlist: Wishlist.items(), savedAt: new Date().toISOString() };
   },
   baseOf(p) {
-    return { qty: { ...(p.collection?.qty || {}) }, decks: Object.fromEntries((p.decks || []).map(d => [d.id, strHash(JSON.stringify(d))])) };
+    return { qty: { ...(p.collection?.qty || {}) }, decks: Object.fromEntries((p.decks || []).map(d => [d.id, strHash(JSON.stringify(d))])), wish: Object.fromEntries(Object.entries(p.wishlist || {}).map(([k, w]) => [k, strHash(JSON.stringify(w))])) };
   },
   markDirty() {
     if (this.applying) return;
@@ -210,13 +226,14 @@ const Sync = {
   applyLocal(p) {
     this.applying = true;
     try {
-      Collection.data = { cards: p.collection?.cards || {}, qty: p.collection?.qty || {} };
+      Collection.data = { cards: p.collection?.cards || {}, qty: p.collection?.qty || {}, values: p.collection?.values || {} };
       Object.values(Collection.data.cards).forEach(c => c && expandCardText(c));
       Collection.save();
       localStorage.setItem(SavedDecks.key, JSON.stringify(p.decks || []));
       ValueHistory.data = p.history?.value ? p.history : { value: [], prices: {} };
       ValueHistory.save();
       ScanLog.write(p.scanLog || []);
+      Wishlist.replace(p.wishlist || {});
     } finally { this.applying = false; }
     window.onSyncedData?.();
   },
@@ -355,7 +372,7 @@ async function restoreCopy(p, label) {
   }
   const keep = {};
   for (const k of Object.keys(p.qty)) if (cards[k.split('~')[0]]) keep[k.split('~')[0]] = cards[k.split('~')[0]];
-  Collection.data = { cards: keep, qty: { ...p.qty } };
+  Collection.data = { cards: keep, qty: { ...p.qty }, values: Collection.data.values || {} };
   Collection.save();
   localStorage.setItem(SavedDecks.key, JSON.stringify(p.decks || []));
   Sync.markDirty();

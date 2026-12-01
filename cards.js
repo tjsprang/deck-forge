@@ -430,6 +430,25 @@ function sortNewestFirst(cards, sets) {
   return cards.sort((a, b) => (date[b.setId] || '').localeCompare(date[a.setId] || ''));
 }
 
+// ---------- Card condition ----------
+// Market prices are for Near Mint copies; played copies sell for less. These are the usual
+// TCGplayer-style discounts. Graded slabs have no database price: their value is whatever you
+// enter (until then the raw Near Mint price is used, marked as an estimate).
+const CONDITIONS = [['NM', 'Near Mint', 1], ['LP', 'Lightly Played', 0.85], ['MP', 'Moderately Played', 0.7], ['HP', 'Heavily Played', 0.5], ['DMG', 'Damaged', 0.3]];
+const GRADERS = ['PSA', 'BGS', 'CGC', 'TAG', 'SGC', 'ACE', 'Other'];
+function condInfo(cond = 'NM') {
+  const c = CONDITIONS.find(x => x[0] === cond);
+  if (c) return { code: c[0], label: c[1], short: c[0], factor: c[2], graded: false };
+  return { code: cond, label: `Graded ${cond}`, short: cond, factor: 1, graded: true };
+}
+// Value of one copy of a collection entry, in dollars (null = no price known)
+function entryUnitValue(e) {
+  const own = Collection.valueOf(e.key);
+  if (own != null) return own;
+  const p = Prices.value(Prices.forVersion(e.card.id, e.version));
+  return p == null ? null : p * condInfo(e.cond).factor;
+}
+
 // ---------- Collection (persisted in localStorage) ----------
 const Collection = {
   key: 'df.collection.v1',
@@ -448,12 +467,34 @@ const Collection = {
     try { localStorage.setItem(this.key, JSON.stringify(this.data)); }
     catch (e) { alert('Could not save your collection (browser storage is full or blocked). Export a backup!'); }
   },
-  // Copies are counted per version: key "<card id>~<version key>". A bare "<card id>" key means
-  // "version not set" (cards added before versions existed, or when you skip choosing).
-  keyOf(id, version) { return version ? `${id}~${version}` : id; },
-  parseKey(key) { const i = key.indexOf('~'); return i < 0 ? [key, ''] : [key.slice(0, i), key.slice(i + 1)]; },
-  add(card, n = 1, version = '') {
-    const key = this.keyOf(card.id, version);
+  // Copies are counted per version and condition: key "<card id>~<version key>#<condition>".
+  // A bare "<card id>" key means "version not set" (cards added before versions existed, or
+  // when you skip choosing); no "#…" means Near Mint (every card added before conditions).
+  // Conditions: LP, MP, HP, DMG, or a graded slab like "PSA 10" / "BGS 9.5" / "CGC 9".
+  keyOf(id, version, cond = 'NM') {
+    const c = cond && cond !== 'NM' ? '#' + cond : '';
+    return version || c ? `${id}~${version || ''}${c}` : id;
+  },
+  parseKey(key) {
+    const i = key.indexOf('~');
+    if (i < 0) return [key, '', 'NM'];
+    const rest = key.slice(i + 1), h = rest.indexOf('#');
+    return h < 0 ? [key.slice(0, i), rest, 'NM'] : [key.slice(0, i), rest.slice(0, h), rest.slice(h + 1) || 'NM'];
+  },
+  // Your own value for a copy (graded slabs: the card database only prices raw cards)
+  valueOf(key) { return this.data.values?.[key] ?? null; },
+  setValue(key, usd) {
+    this.data.values = this.data.values || {};
+    if (usd == null || isNaN(usd)) delete this.data.values[key]; else this.data.values[key] = Math.round(usd * 100) / 100;
+    this.save();
+  },
+  // Remove one copy of a version, Near Mint first (search results / version picker "−")
+  removeOne(card, version = '') {
+    const ks = this.versionsOf(card.id).filter(v => v.version === version).sort((a, b) => (a.cond === 'NM' ? -1 : 0) - (b.cond === 'NM' ? -1 : 0));
+    if (ks[0]) this.setQty(ks[0].key, ks[0].qty - 1);
+  },
+  add(card, n = 1, version = '', cond = 'NM') {
+    const key = this.keyOf(card.id, version, cond);
     if (!this.data.cards[card.id] || (card.versions?.length && !this.data.cards[card.id].versions?.length)) this.data.cards[card.id] = card;
     this.data.qty[key] = Math.max(0, (this.data.qty[key] || 0) + n);
     if (!this.data.qty[key]) delete this.data.qty[key];
@@ -461,7 +502,7 @@ const Collection = {
     this.save();
   },
   setQty(key, n) {
-    if (n <= 0) delete this.data.qty[key];
+    if (n <= 0) { delete this.data.qty[key]; if (this.data.values) delete this.data.values[key]; }
     else this.data.qty[key] = n;
     const [id] = this.parseKey(key);
     if (!this.count(id)) delete this.data.cards[id];
@@ -486,8 +527,21 @@ const Collection = {
     return n;
   },
   countVersion(id, version) { return this.data.qty[this.keyOf(id, version)] || 0; },
+  // Every entry of a card: { key, version, cond, qty } (one per version + condition)
   versionsOf(id) {
-    return Object.entries(this.data.qty).filter(([k]) => k === id || k.startsWith(id + '~')).map(([k, q]) => ({ key: k, version: this.parseKey(k)[1], qty: q }));
+    return Object.entries(this.data.qty).filter(([k]) => k === id || k.startsWith(id + '~')).map(([k, q]) => { const [, version, cond] = this.parseKey(k); return { key: k, version, cond, qty: q }; });
+  },
+  // Copies of one version, all conditions together
+  versionTotal(id, version) { return this.versionsOf(id).filter(v => v.version === version).reduce((a, v) => a + v.qty, 0); },
+  // Move copies from one key to another (changing condition or grading a copy)
+  moveKey(fromKey, toKey, n = 1) {
+    const k = Math.min(n, this.data.qty[fromKey] || 0);
+    if (!k || fromKey === toKey) return 0;
+    this.data.qty[fromKey] -= k;
+    if (!this.data.qty[fromKey]) { delete this.data.qty[fromKey]; if (this.data.values) delete this.data.values[fromKey]; }
+    this.data.qty[toKey] = (this.data.qty[toKey] || 0) + k;
+    this.save();
+    return k;
   },
   // One entry per card (all versions combined) — what deck building cares about
   entries() {
@@ -501,8 +555,8 @@ const Collection = {
   // One entry per card AND version — what value and the Cards tab care about
   versionEntries() {
     return Object.entries(this.data.qty).map(([key, qty]) => {
-      const [id, version] = this.parseKey(key);
-      return { key, card: this.data.cards[id], version, qty };
+      const [id, version, cond] = this.parseKey(key);
+      return { key, card: this.data.cards[id], version, cond, qty };
     }).filter(e => e.card);
   },
   totalCards() { return Object.values(this.data.qty).reduce((a, b) => a + b, 0); },
@@ -517,6 +571,7 @@ const Collection = {
       this.data.cards[id] = expandCardText(d.cards[id]);
       this.data.qty[key] = (merge ? (this.data.qty[key] || 0) : 0) + d.qty[key];
     }
+    if (d.values) this.data.values = { ...(this.data.values || {}), ...d.values };
     this.save();
   },
 };

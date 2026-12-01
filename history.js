@@ -26,7 +26,7 @@ const ValueHistory = {
   // look like a crash in value.
   record(entries) {
     if (!entries.length) return false;
-    const priceOf = e => Prices.value(Prices.forVersion(e.card.id, e.version));
+    const priceOf = e => entryUnitValue(e);
     const fresh = entries.filter(e => e.card.virtual || Prices.get(e.card.id));
     if (fresh.length < entries.length * 0.97) return false;
     const d = this.load(), day = today();
@@ -78,7 +78,7 @@ const ValueHistory = {
     for (const e of entries) {
       const pts = this.load().prices[e.key];
       if (!pts?.length) continue;
-      const now = Prices.value(Prices.forVersion(e.card.id, e.version));
+      const now = entryUnitValue(e);
       if (now == null) continue;
       const then = (this.priceOn(e.key, since) ?? pts[0][1]) / 100;
       const change = now - then;

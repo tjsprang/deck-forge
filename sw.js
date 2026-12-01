@@ -4,12 +4,12 @@
 //  - Card pictures: cached as you view them, so your collection still shows offline.
 //  - Card database / tournament / price lookups always go to the network (they're live data;
 //    the app keeps its own copies of what it needs in browser storage).
-const VERSION = 'v13'; // bump with the ?v= value in index.html on each release
+const VERSION = 'v14'; // bump with the ?v= value in index.html on each release
 const APP_CACHE = `deck-forge-app-${VERSION}`;
 const IMG_CACHE = 'deck-forge-images';
 const APP_FILES = [
   './', './index.html', './style.css', './manifest.webmanifest',
-  './cards.js', './engine.js', './sim.js', './sample.js', './scanner.js', './meta.js', './matchup.js', './upgrade.js', './history.js', './reports.js', './app.js', './sync.js',
+  './cards.js', './engine.js', './sim.js', './sample.js', './scanner.js', './meta.js', './matchup.js', './upgrade.js', './history.js', './wishlist.js', './reports.js', './app.js', './extras.js', './sync.js',
   './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',
 ];
 const MAX_IMAGES = 600;

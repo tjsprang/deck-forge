@@ -19,7 +19,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20261128e">
+<link rel="stylesheet" href="style.css?v=20261201a">
 <script>
   // Apply the saved light/dark choice before the page paints
   try { const t = localStorage.getItem('df.theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) { /* ignore */ }
@@ -52,6 +52,9 @@
   <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
   <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></symbol>
   <symbol id="i-flag" viewBox="0 0 24 24"><path d="M4 22V4M4 4h13l-2 4 2 4H4"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-print" viewBox="0 0 24 24"><path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
 </svg>
 
 <header class="top">
@@ -68,6 +71,7 @@
       <button data-tab="meta"><svg class="i"><use href="#i-trophy"/></svg><span class="l-long">Tournament decks</span><span class="l-short">Meta</span></button>
     </nav>
     <button id="installBtn" class="install-btn" hidden><svg class="i"><use href="#i-download"/></svg><span>Install</span></button>
+    <button id="alertsBtn" class="icon-btn alerts-btn" title="Price alerts" aria-label="Price alerts"><svg class="i"><use href="#i-bell"/></svg><span id="alertsCount" class="alert-badge" hidden></span></button>
     <button id="accountBtn" class="icon-btn account-btn" data-state="out" title="Back up your cards (sign in)" aria-label="Account and online backup"><svg class="i"><use href="#i-user"/></svg></button>
     <button id="themeBtn" class="icon-btn" title="Switch light / dark" aria-label="Switch light or dark theme"><svg class="i"><use href="#i-moon"/></svg></button>
   </div>
@@ -147,6 +151,8 @@
       <div><h1>Your collection</h1><p id="collSummary" class="status"></p></div>
       <div class="actions-row">
         <button id="statsBtn" class="primary"><svg class="i"><use href="#i-chart"/></svg>Value &amp; stats</button>
+        <button id="setsBtn"><svg class="i"><use href="#i-cards"/></svg>Sets</button>
+        <button id="wishBtn"><svg class="i"><use href="#i-bookmark"/></svg>Wishlist <span id="wishCount" class="count-pill" hidden></span></button>
         <button id="exportBtn" title="Download a backup of your collection"><svg class="i"><use href="#i-download"/></svg>Export</button>
         <label class="btn" title="Load a collection backup"><svg class="i"><use href="#i-upload"/></svg>Import<input id="importInput" type="file" accept=".json,application/json" hidden></label>
         <button id="sampleBtn" class="ghost" title="Load a sample collection so you can try the deck builder"><svg class="i"><use href="#i-box"/></svg>Sample</button>
@@ -165,6 +171,8 @@
       </select>
     </div>
     <div id="statsPanel" hidden></div>
+    <div id="setsPanel" class="sub-panel" hidden></div>
+    <div id="wishPanel" class="sub-panel" hidden></div>
     <div id="collGrid" class="card-grid"></div>
   </section>
 
@@ -249,20 +257,35 @@
   <form id="reportSearch" class="row"><input id="reportQuery" type="search" placeholder="Name and number, e.g. Metal Energy or Raikou 033" autocomplete="off"><button class="primary">Search</button></form>
   <div id="reportResults" class="report-results"></div>
 </dialog>
+
+<dialog id="condDlg" class="cond-dlg">
+  <form method="dialog" class="modal-close"><button class="icon-btn" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></form>
+  <div id="condBody"></div>
+  <form method="dialog" class="vp-done"><button class="primary big">Done</button></form>
+</dialog>
+
+<dialog id="alertsDlg" class="alerts-dlg">
+  <form method="dialog" class="modal-close"><button class="icon-btn" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></form>
+  <div id="alertsBody"></div>
+</dialog>
+
+<div id="printArea" aria-hidden="true"></div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
-<script src="cards.js?v=20261128e"></script>
-<script src="engine.js?v=20261128e"></script>
-<script src="sim.js?v=20261128e"></script>
-<script src="sample.js?v=20261128e"></script>
-<script src="scanner.js?v=20261128e"></script>
-<script src="meta.js?v=20261128e"></script>
-<script src="matchup.js?v=20261128e"></script>
-<script src="upgrade.js?v=20261128e"></script>
-<script src="history.js?v=20261128e"></script>
-<script src="reports.js?v=20261128e"></script>
-<script src="app.js?v=20261128e"></script>
-<script src="sync.js?v=20261128e"></script>
+<script src="cards.js?v=20261201a"></script>
+<script src="engine.js?v=20261201a"></script>
+<script src="sim.js?v=20261201a"></script>
+<script src="sample.js?v=20261201a"></script>
+<script src="scanner.js?v=20261201a"></script>
+<script src="meta.js?v=20261201a"></script>
+<script src="matchup.js?v=20261201a"></script>
+<script src="upgrade.js?v=20261201a"></script>
+<script src="history.js?v=20261201a"></script>
+<script src="wishlist.js?v=20261201a"></script>
+<script src="reports.js?v=20261201a"></script>
+<script src="app.js?v=20261201a"></script>
+<script src="extras.js?v=20261201a"></script>
+<script src="sync.js?v=20261201a"></script>
 </body>
 </html>
