@@ -491,9 +491,22 @@ function scanPriceText(card, tried = false) {
 async function priceScanResults(results) {
   const ids = results.map(c => c.id).filter(id => !/^virtual-/.test(id));
   // The scan's prices go first: the daily background price refresh waits meanwhile
-  window.__priceHold = Date.now() + 30000;
-  try { await loadPrices(ids); } catch (e) { /* show what loaded */ }
+  window.__priceHold = Date.now() + 45000;
+  const info = { at: new Date().toISOString().slice(11, 19), ids, rounds: [] };
+  lastScanPrices = info;
+  markListPrices(results, false);
+  // A busy server often answers a few seconds later: try the missing ones again (twice)
+  for (let round = 0; round < 3; round++) {
+    const need = ids.filter(id => !Prices.get(id));
+    if (!need.length) break;
+    if (round) await sleep(2500 * round);
+    try { await loadPrices(need); } catch (e) { info.rounds.push('error: ' + e.message); }
+    info.rounds.push(`round ${round + 1}: ${need.length} needed, ${need.filter(id => Prices.get(id)).length} loaded`);
+  }
   window.__priceHold = 0;
+  info.missing = ids.filter(id => !Prices.get(id));
+  info.replaced = lastResults !== results;
+  info.shown = document.querySelectorAll('#scanResult [data-price-id]').length;
   if (lastResults !== results) return; // a newer scan replaced these
   document.querySelectorAll('#scanResult [data-price-id]').forEach(el => {
     const c = results.find(x => x.id === el.dataset.priceId);
@@ -506,7 +519,33 @@ async function priceScanResults(results) {
     tile.outerHTML = cardTile(c, 'results');
     if (best) document.querySelector(`#results .card[data-id="${CSS.escape(c.id)}"]`)?.classList.add('best');
   });
+  markListPrices(results, true);
 }
+let lastScanPrices = null;
+// The list of possible matches: "Loading price…" / "No price" instead of nothing
+function markListPrices(results, done) {
+  document.querySelectorAll('#results .card').forEach(tile => {
+    if (!results.some(c => c.id === tile.dataset.id) || tile.querySelector('.price-tag')) return;
+    tile.querySelector('.meta')?.insertAdjacentHTML('beforeend', `<div class="price-tag pending">${done ? 'No price found' : '<span class="spinner"></span>Loading price…'}</div>`);
+  });
+}
+// Tap the app version (account window) to copy what happened with the last scan's prices
+$('#appVer').addEventListener('click', async () => {
+  const p = Prices.load();
+  const text = [
+    $('#appVer').textContent, navigator.userAgent, `online: ${navigator.onLine} · ${new Date().toString().slice(0, 24)}`,
+    `prices saved: ${Object.keys(p).length} · storage used: ${Math.round(Object.keys(localStorage).reduce((a, k) => a + (localStorage.getItem(k) || '').length, 0) / 1024)} KB`,
+    `last scan: ${lastScanPrices ? JSON.stringify(lastScanPrices) : 'none this session'}`,
+    `scan result prices: ${(lastResults || []).slice(0, 12).map(c => `${c.id}=${Prices.get(c.id) ? Prices.fmt(Prices.get(c.id)) : 'none'}`).join(', ')}`,
+    `price box texts: ${[...document.querySelectorAll('#scanResult [data-price-id]')].map(el => el.innerText.replace(/\s+/g, ' ')).join(' | ') || 'none'}`,
+    `lookup problems: ${PriceLog.list.slice(-20).map(l => `${l.t} ${l.id} #${l.attempt + 1} ${l.err}`).join('; ') || 'none'}`,
+  ].join('\n');
+  try { await navigator.clipboard.writeText(text); toast('Scan details copied — paste them in your message'); }
+  catch (e) { /* shown below to copy by hand */ }
+  let ta = $('#diagText');
+  if (!ta) { ta = document.createElement('textarea'); ta.id = 'diagText'; ta.className = 'diag-text'; ta.readOnly = true; $('#appVer').after(ta); }
+  ta.value = text; ta.select();
+});
 function renderScanResult(res, fromCamera) {
   const box = $('#scanResult');
   const c = res?.results?.[0];

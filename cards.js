@@ -391,13 +391,18 @@ function versionPrice(v, pricing) {
   return { usd, eur };
 }
 const fullCardCache = new Map();
+// Recent price-lookup problems (shown in the account window's diagnostics)
+const PriceLog = {
+  list: [],
+  add(id, attempt, err) { this.list.push({ t: new Date().toISOString().slice(11, 19), id, attempt, err: String(err).slice(0, 80) }); if (this.list.length > 60) this.list.shift(); },
+};
 async function fetchCardFull(id) {
   if (fullCardCache.has(id)) return fullCardCache.get(id);
   const p = (async () => {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const r = await fetch(`${API_REST}/cards/${encodeURIComponent(id)}`);
-        if (r.status === 404) return null;
+        if (r.status === 404) { PriceLog.add(id, attempt, 'not found (404)'); return null; }
         if (!r.ok) throw new Error('HTTP ' + r.status);
         const raw = await r.json();
         const card = normalizeCard(raw);
@@ -405,7 +410,7 @@ async function fetchCardFull(id) {
         // Keep the version list on cards already in the collection up to date
         if (Collection.data.cards[card.id] && card.versions.length) Collection.data.cards[card.id].versions = card.versions;
         return { card, raw };
-      } catch (e) { await new Promise(res => setTimeout(res, 700 * (attempt + 1))); }
+      } catch (e) { PriceLog.add(id, attempt, e.message); await new Promise(res => setTimeout(res, 700 * (attempt + 1))); }
     }
     fullCardCache.delete(id); // failed (server busy): let the next request try again
     return null;
