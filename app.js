@@ -199,6 +199,8 @@ function showResults(cards, label) {
   lastResults = cards;
   setStatus($('#resultsStatus'), cards.length ? `${cards.length} ${label}` : `No cards found${label ? ' — ' + esc(label) : ''}.`);
   $('#results').innerHTML = cards.map(c => cardTile(c, 'results')).join('');
+  // Show what each card is worth (the first 60; prices are saved for 3 days)
+  if (cards.length) priceScanResults(cards, 60);
 }
 
 function updateCount() { $('#collCount').textContent = Collection.totalCards(); }
@@ -488,8 +490,8 @@ function scanPriceText(card, tried = false) {
   return `<b>${p.usd == null && !vals.length ? '≈' : ''}${Prices.fmt({ usd: base })}</b>${hi > base * 1.05 + 0.01 ? ` <small>· up to ${Prices.fmt({ usd: hi })} by version</small>` : ''}`;
 }
 // After a scan: load the price of every possible match, then show them in the result and the list
-async function priceScanResults(results) {
-  const ids = results.map(c => c.id).filter(id => !/^virtual-/.test(id));
+async function priceScanResults(results, max = 60) {
+  const ids = results.slice(0, max).map(c => c.id).filter(id => !/^virtual-/.test(id));
   // The scan's prices go first: the daily background price refresh waits meanwhile
   window.__priceHold = Date.now() + 45000;
   const info = { at: new Date().toISOString().slice(11, 19), ids, rounds: [] };
@@ -507,6 +509,8 @@ async function priceScanResults(results) {
   info.missing = ids.filter(id => !Prices.get(id));
   info.replaced = lastResults !== results;
   info.shown = document.querySelectorAll('#scanResult [data-price-id]').length;
+  info.kind = scanContext?.res?.results === results ? 'scan' : 'search';
+  try { localStorage.setItem('df.lastprices', JSON.stringify({ ...info, ids: info.ids.slice(0, 12), day: new Date().toString().slice(0, 24) })); } catch (e) { /* ignore */ }
   if (lastResults !== results) return; // a newer scan replaced these
   document.querySelectorAll('#scanResult [data-price-id]').forEach(el => {
     const c = results.find(x => x.id === el.dataset.priceId);
@@ -524,8 +528,9 @@ async function priceScanResults(results) {
 let lastScanPrices = null;
 // The list of possible matches: "Loading price…" / "No price" instead of nothing
 function markListPrices(results, done) {
+  const ids = new Set((lastScanPrices?.ids) || results.map(c => c.id));
   document.querySelectorAll('#results .card').forEach(tile => {
-    if (!results.some(c => c.id === tile.dataset.id) || tile.querySelector('.price-tag')) return;
+    if (!ids.has(tile.dataset.id) || tile.querySelector('.price-tag')) return;
     tile.querySelector('.meta')?.insertAdjacentHTML('beforeend', `<div class="price-tag pending">${done ? 'No price found' : '<span class="spinner"></span>Loading price…'}</div>`);
   });
 }
@@ -535,7 +540,8 @@ $('#appVer').addEventListener('click', async () => {
   const text = [
     $('#appVer').textContent, navigator.userAgent, `online: ${navigator.onLine} · ${new Date().toString().slice(0, 24)}`,
     `prices saved: ${Object.keys(p).length} · storage used: ${Math.round(Object.keys(localStorage).reduce((a, k) => a + (localStorage.getItem(k) || '').length, 0) / 1024)} KB`,
-    `last scan: ${lastScanPrices ? JSON.stringify(lastScanPrices) : 'none this session'}`,
+    `last price load: ${lastScanPrices ? JSON.stringify({ ...lastScanPrices, ids: lastScanPrices.ids.slice(0, 12) }) : 'none this session — saved: ' + (localStorage.getItem('df.lastprices') || 'none')}`,
+    `page opened: ${new Date(performance.timeOrigin).toString().slice(0, 24)}`,
     `scan result prices: ${(lastResults || []).slice(0, 12).map(c => `${c.id}=${Prices.get(c.id) ? Prices.fmt(Prices.get(c.id)) : 'none'}`).join(', ')}`,
     `price box texts: ${[...document.querySelectorAll('#scanResult [data-price-id]')].map(el => el.innerText.replace(/\s+/g, ' ')).join(' | ') || 'none'}`,
     `lookup problems: ${PriceLog.list.slice(-20).map(l => `${l.t} ${l.id} #${l.attempt + 1} ${l.err}`).join('; ') || 'none'}`,
