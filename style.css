@@ -703,3 +703,8 @@ button.linkish:hover { background: none; text-decoration: underline; }
 .diag-text { width: 100%; height: 160px; font: 11px/1.4 ui-monospace, monospace; margin-top: 6px; }
 .price-tag.pending { color: var(--muted); font-weight: 500; display: inline-flex; align-items: center; gap: 4px; }
 .price-tag.pending .spinner { width: 11px; height: 11px; }
+
+/* Glare warning in the viewfinder */
+.card-guide.glare { border-color: #f59e0b; }
+.card-guide.glare::after { content: attr(data-glare); color: #fde68a; }
+.card-outline.glare polygon { stroke: #f59e0b; fill: rgba(245, 158, 11, .12); }

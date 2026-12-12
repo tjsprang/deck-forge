@@ -424,10 +424,23 @@ function startTracking() {
     if (q) { trackHits++; trackMiss = 0; } else { trackMiss++; trackHits = 0; }
     if (q && trackHits >= 2) drawOutline(quadCorners(small, q).map(([x, y]) => [sx + x * sw / small.width, sy + y * sh / small.height]), w, h);
     else if (trackMiss >= 2) hideOutline();
+    // Glare over the name or number: say so before you tap Capture (two readings in a row)
+    const g = glareOf(q ? cropQuad(small, q) : small);
+    const where = g.name >= 0.12 ? 'name' : g.number >= 0.1 ? 'number' : '';
+    trackGlare = where ? trackGlare + 1 : 0;
+    showGlare(trackGlare >= 2 ? where : '');
   };
   tick();
 }
-function stopTracking() { clearTimeout(trackTimer); trackTimer = null; trackHits = trackMiss = 0; hideOutline(); }
+function stopTracking() { clearTimeout(trackTimer); trackTimer = null; trackHits = trackMiss = trackGlare = 0; hideOutline(); showGlare(''); }
+let trackGlare = 0;
+function showGlare(where) {
+  const guide = document.querySelector('.card-guide');
+  if (!guide) return;
+  guide.classList.toggle('glare', !!where);
+  guide.dataset.glare = where ? `Glare on the ${where} — tilt the card a little` : '';
+  $('#cardOutline')?.classList.toggle('glare', !!where);
+}
 function drawOutline(pts, vw, vh) {
   const g = viewGuide();
   const s = Math.max(g.W / vw, g.H / vh), ox = (g.W - vw * s) / 2, oy = (g.H - vh * s) / 2;
@@ -464,10 +477,14 @@ function sharpness(canvas) {
 // down), then analyse it step by step.
 $('#captureBtn').addEventListener('click', async () => {
   const shots = [];
-  for (let i = 0; i < 4; i++) { const f = grabFrame(); if (f) shots.push(f); await sleep(110); }
+  for (let i = 0; i < 6; i++) { const f = grabFrame(); if (f) shots.push(f); await sleep(90); }
   if (!shots.length) return;
-  let best = shots[0], bestS = -1;
-  for (const s of shots) { const v = sharpness(s.crop); if (v > bestS) { bestS = v; best = s; } }
+  // Sharpest frame, but one with glare over the name or number loses (glare shifts as your hand
+  // moves, so another frame of the burst is often clearer)
+  for (const s of shots) { s.sharp = sharpness(s.crop); const g = glareOf(s.crop); s.glare = Math.max(g.name, g.number); }
+  const maxSharp = Math.max(...shots.map(s => s.sharp)) || 1;
+  let best = shots[0], bestS = -Infinity;
+  for (const s of shots) { const v = s.sharp / maxSharp - 3 * s.glare; if (v > bestS) { bestS = v; best = s; } }
   showFrozen(best.full);
   try { navigator.vibrate?.(30); } catch (e) { /* ignore */ }
   await recognizeCard(best.crop, { steps: true, fromCamera: true });

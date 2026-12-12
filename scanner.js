@@ -93,7 +93,7 @@ const Scanner = {
     const region = [[0, 0.015, 0.72, 0.125], [0, 0, 0.78, 0.16], [0, 0, 1, 0.15], [0, 0.05, 1, 0.11]];
     const passes = [
       // [region, target text height px, image variant, page mode]
-      [0, 46, 'plain', '6'], [2, 70, 'plain', '3'], [3, 46, 'plain', '6'], [0, 46, 'invert', '6'],
+      [0, 46, 'plain', '6'], [2, 70, 'plain', '3'], [0, 46, 'flat', '6'], [2, 70, 'flat', '3'], [3, 46, 'plain', '6'], [0, 46, 'invert', '6'],
       [2, 70, 'invert', '3'], [3, 36, 'plain', '11'], [0, 34, 'plain', '6'], [2, 90, 'plain', '3'],
       [0, 62, 'plain', '6'], [1, 46, 'plain', '11'], [0, 46, 'bw', '6'], [2, 70, 'bw', '3'], [0, 28, 'plain', '7'],
     ];
@@ -132,8 +132,9 @@ const Scanner = {
     // A read only counts if its set size is a real set size ("021/103" yes, "621/208" no)
     const totals = new Set((CardDB.sets || []).map(s => s.cardCount?.official).filter(Boolean));
     let fallback = null;
-    for (const [x, y, w, h] of crops) {
-      for (const variant of ['plain', 'bw']) {
+    for (const [i, [x, y, w, h]] of crops.entries()) {
+      // (glare-flattened read only for the main strips: it's the slow one)
+      for (const variant of i < 5 ? ['plain', 'bw', 'flat'] : ['plain', 'bw']) {
         const r = await digits.recognize(prepCrop(canvas, x, y, w, h, scale, variant));
         const num = parseCollectorNumber(r.data.text);
         if (!num) continue;
@@ -149,6 +150,46 @@ const Scanner = {
       }
     }
     return fallback;
+  },
+
+  // HP, printed top-right ("HP 330" on modern cards, "120 HP" on older ones). It tells forms of
+  // the same Pokémon apart — Charizard 120, Charizard V 220, VSTAR 280, ex 330 — when their
+  // stylised logos (ex, V, VMAX, VSTAR, GX, EX, BREAK) can't be read as text.
+  async readHP(canvas) {
+    const { digits } = await this.getWorkers();
+    const scale = 44 / (canvas.height * 0.034); // HP digits are ~3.4% of the card's height
+    const crops = [[0.5, 0.02, 0.48, 0.1], [0.42, 0.012, 0.58, 0.13], [0.55, 0.035, 0.45, 0.08]];
+    // The small "HP" letters and the type symbol next to the digits are often read as extra
+    // digits ("73307" for HP 330, "02808" for 280), so collect every plausible HP inside the
+    // digit runs: 30–90 or 100–400, ending in 0. Returns a list (usually one value) or null.
+    const found = new Set();
+    for (const [x, y, w, h] of crops) {
+      for (const variant of ['plain', 'bw', 'flat']) {
+        const r = await digits.recognize(prepCrop(canvas, x, y, w, h, scale, variant));
+        const t = r.data.text.toUpperCase().replace(/O/g, '0');
+        const exact = t.match(/H\s?P\s?(\d{2,3})\b/) || t.match(/\b(\d{2,3})\s?H\s?P/);
+        if (exact && +exact[1] % 10 === 0 && +exact[1] >= 30 && +exact[1] <= 400) return [+exact[1]];
+        for (const run of t.match(/\d{2,}/g) || []) {
+          for (let i = 0; i + 3 <= run.length; i++) { const v = +run.slice(i, i + 3); if (run[i] !== '0' && v >= 100 && v <= 400 && v % 10 === 0) found.add(v); }
+          if (run.length <= 3) for (let i = 0; i + 2 <= run.length; i++) { const v = +run.slice(i, i + 2); if (run[i] !== '0' && v >= 30 && v <= 90 && v % 10 === 0) found.add(v); }
+        }
+        if (found.size) return [...found];
+      }
+    }
+    return null;
+  },
+  // HP of every printing of these names (one small query per name, remembered)
+  hpCache: new Map(),
+  async hpOf(names) {
+    await Promise.all(names.filter(n => !this.hpCache.has(n)).map(async n => {
+      try {
+        const d = await gql(`query($n: String!) { cards(filters: { name: $n }, pagination: { page: 1, count: 250 }) { id hp } }`, { n: 'eq:' + n });
+        this.hpCache.set(n, new Map((d.cards || []).filter(c => c).map(c => [c.id, c.hp])));
+      } catch (e) { /* no HP info: skip the check */ }
+    }));
+    const out = new Map();
+    for (const n of names) for (const [id, hp] of this.hpCache.get(n) || []) out.set(id, hp);
+    return out;
   },
 
   // ---------- Main entry ----------
@@ -168,6 +209,7 @@ const Scanner = {
     const num = await this.readNumber(canvas, { loose });
     step('number', num ? 'done' : 'weak', num ? num.text : 'Not readable');
     step('match', 'active', 'Searching…', 'Finding possible cards…');
+    const hp = await this.readHP(canvas).catch(() => null);
     const idx = this.index;
     const words = this.lastWords || [];
 
@@ -211,11 +253,34 @@ const Scanner = {
     };
     // Without a number, only trust a solid name read — a wrong guess is worse than "try again"
     const minScore = num ? 0.6 : 0.68;
-    const strongNames = byNumber || energy ? [] : names.filter(n => n.score >= Math.max(minScore, (names[0]?.score || 0) - 0.12));
+    let strongNames = byNumber || energy ? [] : names.filter(n => n.score >= Math.max(minScore, (names[0]?.score || 0) - 0.12));
+    // A name the HP rules out (glare turned "Charizard" into "Ponyta", but HP 330 was read):
+    // drop it — "try again" beats a confident wrong card
+    if (hp && strongNames.length) {
+      const hpMap = await this.hpOf(strongNames.map(n => n.entry.name));
+      // (an HP was read, so it's a Pokémon: Trainer names, with no HP, don't fit either)
+      const fits = n => n.entry.cards.some(c => { const h = hpMap.get(c.id); return h != null && hp.some(v => Math.abs(v - h) <= 20); });
+      let kept = strongNames.filter(fits);
+      if (!kept.length) {
+        // None fits as read, but a bigger form might: "Charizard" read on a Charizard ex
+        const famOf = n => [...idx.byName.values()].filter(e => e !== n.entry && new RegExp(`(^|[ '])${n.entry.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`).test(e.key)).slice(0, 20);
+        // (only for a clearly read name: a shaky read through glare isn't evidence enough)
+        const fams = strongNames.filter(n => n.score >= 0.85).map(n => [n, famOf(n)]);
+        const famHp = await this.hpOf([...new Set(fams.flatMap(([, f]) => f.map(e => e.name)))]);
+        kept = fams.filter(([, f]) => f.some(e => e.cards.some(c => { const h = famHp.get(c.id); return h != null && hp.some(v => Math.abs(v - h) <= 20); }))).map(([n]) => n);
+      }
+      strongNames = kept;
+    }
     for (const n of strongNames) addEntry(n.entry, n.score);
     for (const n of strongNames) {
       const re = new RegExp(`(^|[ '])${n.entry.key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`);
       for (const e of idx.byName.values()) if (e !== n.entry && re.test(e.key)) addEntry(e, n.score - 0.1);
+      // A misread suffix ("Charizard V" on a VSTAR card): every form of the same Pokémon
+      const baseKey = n.entry.key.replace(/^mega /, '').replace(/ (vmax|vstar|v|gx|ex|break|prime|lv\.?x)$/, '').replace(/ [xy]$/, '');
+      if (baseKey !== n.entry.key && baseKey.length >= 3) {
+        const reb = new RegExp(`(^|[ '])${baseKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`);
+        for (const e of idx.byName.values()) if (reb.test(e.key)) addEntry(e, n.score - 0.15);
+      }
     }
 
     // The set size ("/197") is often read correctly even when the card number's digits aren't —
@@ -252,8 +317,16 @@ const Scanner = {
       step('name', 'done', `${energy.type} Energy (recognised by its symbol)`);
       step('art', 'done', energy.detail);
     } else if (cands.length > 1) {
+      // Which form is it (Charizard / V / VSTAR / ex …)? The HP that was read, and any suffix
+      // logo the text reader caught, point to the right one.
+      if (hp) {
+        const hpMap = await this.hpOf([...new Set(cands.map(c => c.name))].slice(0, 12));
+        for (const c of cands) { const h = hpMap.get(c.id); c.hpHit = h == null ? 0 : hp.includes(h) ? 1 : hp.length <= 2 && Math.min(...hp.map(v => Math.abs(h - v))) >= 30 ? -1 : 0; }
+      }
+      const sfx = suffixHints(words);
+      if (sfx.size) for (const c of cands) c.sfxHit = sfx.has(suffixOf(c.name)) ? 1 : 0;
       const MAX = 100;
-      cands.sort((a, b) => b.nameScore - a.nameScore);
+      cands.sort((a, b) => (b.nameScore + 0.3 * (b.hpHit || 0)) - (a.nameScore + 0.3 * (a.hpHit || 0)));
       const limited = cands.filter(c => c.hasImg).slice(0, MAX);
       step('art', 'active', `Comparing with ${limited.length} card picture${limited.length === 1 ? '' : 's'}…`);
       const photoSigs = signatureVariants(canvas);
@@ -263,13 +336,15 @@ const Scanner = {
           const sig = this.sigCache.get(c.id) || signature(await loadImage(url).catch(() => new Promise(r => setTimeout(r, 700)).then(() => loadImage(url))));
           this.sigCache.set(c.id, sig);
           c.visual = Math.max(...photoSigs.map(p => visualSimilarity(p, sig)));
+          c.head = Math.max(...photoSigs.map(p => headSimilarity(p, sig)));
         } catch (e) { c.visual = 0; }
       });
       const noImg = cands.filter(c => !c.hasImg).map(c => ({ ...c, visual: 0 }));
       cands = [...limited, ...noImg];
       // Among number matches the name text is real evidence, so it weighs more
       const w = byNumber ? 0.5 : 0.1;
-      const score = c => c.visual + c.nameScore * w + (c.totalHit ? 0.08 : 0); // set size matched
+      const score = c => c.visual + c.nameScore * w + (c.totalHit ? 0.08 : 0) // set size matched
+        + HP_W * (c.hpHit || 0) + SFX_W * (c.sfxHit || 0) + HEAD_W * ((c.head ?? 0.5) - 0.5);
       cands.sort((a, b) => score(b) - score(a));
       const lead = cands[1] ? cands[0].visual - cands[1].visual : 1;
       step('art', 'done', lead > 0.06 ? 'Clear artwork match' : 'Close call between printings');
@@ -292,11 +367,18 @@ const Scanner = {
     if (byNumber && top[0].nameScore >= 0.6 && (!top[1] || top[0].nameScore - top[1].nameScore > 0.2)) confident = true;
     if (energy) confident = energy.confident;
     // Report the name that was actually matched (the number path may have overruled the name read)
-    const readName = energy ? top[0].name : byNumber ? (top[0].nameScore >= 0.45 ? top[0].name : null) : names[0]?.entry.name;
+    let readName = energy ? top[0].name : byNumber ? (top[0].nameScore >= 0.45 ? top[0].name : null) : names[0]?.entry.name;
+    // The text said "Charizard"; the HP / logo / name bar said which Charizard: show the full name
+    const stem = n => normName(n).replace(/^mega /, '').replace(/ (vmax|vstar|v|gx|ex|break|prime|lv\.?x)$/, '').replace(/ [xy]$/, '');
+    const base = names[0] && normName(names[0].entry.name);
+    if (!energy && !byNumber && base && normName(full[0].name) !== base && (normName(full[0].name).includes(base) || stem(full[0].name) === stem(base))) {
+      readName = full[0].name;
+      step('name', 'done', `${full[0].name}${top[0].hpHit === 1 ? ` (HP ${full[0].hp || hp[0]} matches)` : ''}`);
+    }
     // The number decided it: show the card it matched, not the shaky name read
     if (byNumber && confident && names[0]?.entry.name !== full[0].name) step('name', 'done', `${full[0].name} (confirmed by the number)`);
     step('done', confident ? 'done' : 'weak', confident ? `${full[0].name} · ${full[0].setName} ${full[0].localId}` : `${full.length} likely card${full.length === 1 ? '' : 's'} — pick the right one`);
-    return { names, num, readName, byNumber, results: full, confident, visual: top.map(c => c.visual), cropped: found.method };
+    return { names, num, hp, readName, byNumber, results: full, confident, visual: top.map(c => c.visual), cropped: found.method };
   },
   sigCache: new Map(),
 
@@ -778,8 +860,40 @@ function prepCrop(src, x, y, w, h, scale, mode = 'plain') {
   c.height = Math.max(1, Math.round(src.height * h * scale));
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingQuality = 'high';
-  ctx.filter = mode === 'invert' ? 'grayscale(1) invert(1) contrast(1.5)' : 'grayscale(1) contrast(1.4)';
+  // (the glare-flattening mode starts from the plain grey picture: a contrast boost would push
+  // faint letters under glare all the way to white)
+  ctx.filter = mode === 'invert' ? 'grayscale(1) invert(1) contrast(1.5)' : mode === 'flat' ? 'grayscale(1) blur(0.7px)' : 'grayscale(1) contrast(1.4)';
   ctx.drawImage(src, src.width * x, src.height * y, src.width * w, src.height * h, 0, 0, c.width, c.height);
+  if (mode === 'flat') {
+    // Glare is a smooth bright haze that squeezes the letters' contrast to almost nothing. Even
+    // the contrast out locally: compare each pixel with the average and spread of its
+    // neighbourhood, so faint strokes under the haze come out as dark as everywhere else.
+    const W = c.width, H = c.height, n = W * H;
+    const img = ctx.getImageData(0, 0, W, H), d = img.data;
+    const g = new Float32Array(n);
+    for (let i = 0, p = 0; p < n; i += 4, p++) g[p] = d[i];
+    const r = Math.max(4, Math.round(H * 0.18)) + 'px';
+    const blurOf = (vals, scale) => {
+      const t = document.createElement('canvas'); t.width = W; t.height = H;
+      const tx = t.getContext('2d', { willReadFrequently: true });
+      const id = tx.createImageData(W, H);
+      for (let p = 0, i = 0; p < n; p++, i += 4) { id.data[i] = id.data[i + 1] = id.data[i + 2] = Math.min(255, vals[p] * scale); id.data[i + 3] = 255; }
+      tx.putImageData(id, 0, 0);
+      const u = document.createElement('canvas'); u.width = W; u.height = H;
+      const ux = u.getContext('2d', { willReadFrequently: true });
+      ux.filter = `blur(${r})`; ux.drawImage(t, 0, 0);
+      const out = new Float32Array(n), od = ux.getImageData(0, 0, W, H).data;
+      for (let p = 0, i = 0; p < n; p++, i += 4) out[p] = od[i] / scale;
+      return out;
+    };
+    const mean = blurOf(g, 1), sq = blurOf(g.map(v => v * v / 255), 1);
+    for (let p = 0, i = 0; p < n; p++, i += 4) {
+      const sd = Math.sqrt(Math.max(196, sq[p] * 255 - mean[p] * mean[p]));
+      const v = Math.max(0, Math.min(255, 160 + 60 * (g[p] - mean[p]) / sd));
+      d[i] = d[i + 1] = d[i + 2] = v;
+    }
+    ctx.putImageData(img, 0, 0);
+  }
   if (mode === 'bw') {
     // Otsu threshold -> pure black text on white
     const img = ctx.getImageData(0, 0, c.width, c.height), d = img.data;
@@ -826,7 +940,69 @@ function signature(src) {
   // Normalise colour for lighting: subtract mean, divide by spread
   const mean = col.reduce((a, b) => a + b, 0) / col.length;
   const sd = Math.sqrt(col.reduce((a, b) => a + (b - mean) ** 2, 0) / col.length) || 1;
-  return { bits, col: col.map(v => (v - mean) / sd) };
+  // Name bar: the layout of the top strip (name, suffix logo, HP, type) — an ex, V, VMAX or
+  // VSTAR logo makes this strip look different from the plain card of the same Pokémon
+  const HW = 41, HH = 7;
+  c.width = HW; c.height = HH;
+  ctx.drawImage(src, sw * 0.03, sh * 0.025, sw * 0.94, sh * 0.095, 0, 0, HW, HH);
+  const hd = ctx.getImageData(0, 0, HW, HH).data;
+  const hg = [];
+  for (let i = 0; i < hd.length; i += 4) hg.push(0.299 * hd[i] + 0.587 * hd[i + 1] + 0.114 * hd[i + 2]);
+  const head = [];
+  for (let y = 0; y < HH; y++) for (let x = 0; x < HW - 1; x++) head.push(hg[y * HW + x] > hg[y * HW + x + 1] ? 1 : 0);
+  return { bits, col: col.map(v => (v - mean) / sd), head };
+}
+// Glare over the name and the number — the two places the scanner has to read. Glare doesn't
+// just make things bright (a VSTAR card's silver name bar is bright too): it wipes the letters
+// out. So look for the widest stretch of the strip with no dark strokes at all, as a share of
+// the strip's width. Clean cards score ~0–0.06; glare over the text ~0.12–0.45.
+function glareOf(card) {
+  const W = 160, H = Math.round(W * card.height / card.width);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(card, 0, 0, W, H);
+  const washedRun = (y0, y1) => {
+    const sx = Math.round(W * 0.04), sw = Math.round(W * 0.92), sy = Math.round(H * y0), sh = Math.max(2, Math.round(H * (y1 - y0)));
+    const d = x.getImageData(sx, sy, sw, sh).data;
+    let run = 0, best = 0;
+    for (let cx = 0; cx < sw; cx++) {
+      let mn = 255, sum = 0;
+      for (let cy = 0; cy < sh; cy++) { const i = (cy * sw + cx) * 4; const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]; if (l < mn) mn = l; sum += l; }
+      run = mn > 185 && sum / sh > 225 ? run + 1 : 0;
+      if (run > best) best = run;
+    }
+    return best / sw;
+  };
+  return { name: washedRun(0.03, 0.12), number: washedRun(0.87, 0.96) };
+}
+// How much each clue counts when ranking printings (tuned on simulated phone photos)
+let HP_W = 0.15, SFX_W = 0.05, HEAD_W = 0.3;
+function headSimilarity(a, b) {
+  if (!a.head || !b.head) return 0.5;
+  let same = 0;
+  for (let i = 0; i < a.head.length; i++) if (a.head[i] === b.head[i]) same++;
+  return same / a.head.length;
+}
+// Suffix logos the text reader did manage to read ("ex", "VMAX", "Mega" …)
+const SUFFIXES = ['vmax', 'vstar', 'v', 'gx', 'ex', 'break', 'mega', 'prime', 'lv.x'];
+function suffixOf(name) {
+  const k = normName(name);
+  if (/^mega /.test(k)) return 'mega';
+  const m = k.match(/ (vmax|vstar|v|gx|ex|break|prime|lv\.?x)$/);
+  return m ? m[1].replace('lvx', 'lv.x') : '';
+}
+function suffixHints(words) {
+  const out = new Set();
+  for (const w of words) {
+    const t = w.t.toLowerCase().replace(/[^a-z.]/g, '');
+    if (/^v(max|nax|mak)$/.test(t)) out.add('vmax');
+    else if (/^v(star|stak|5tar)$/.test(t)) out.add('vstar');
+    else if (/^(gx|6x)$/.test(t)) out.add('gx');
+    else if (t === 'ex') out.add('ex');
+    else if (t === 'break') out.add('break');
+    else if (t === 'mega') out.add('mega');
+  }
+  return out;
 }
 function visualSimilarity(a, b) {
   let same = 0;
