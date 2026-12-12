@@ -476,6 +476,34 @@ $('#scanAgainBtn').addEventListener('click', scanAnother);
 
 // The identified card, shown in the scanner with explicit buttons — nothing is added
 // to the collection unless you tap one.
+// Value of a possible match: Near Mint market price, and the range when its versions differ
+// (e.g. "$0.25 · up to $1.59 by version")
+function scanPriceText(card) {
+  const p = Prices.get(card.id);
+  if (!p) return '<span class="spinner"></span>Loading price…';
+  const vals = Object.values(p.versions || {}).map(v => Prices.value(v)).filter(v => v != null);
+  const base = Prices.value(p) ?? (vals.length ? Math.min(...vals) : null);
+  if (base == null) return '<span class="none">No price listed</span>';
+  const hi = vals.length ? Math.max(...vals) : base;
+  return `<b>${p.usd == null && !vals.length ? '≈' : ''}${Prices.fmt({ usd: base })}</b>${hi > base * 1.05 + 0.01 ? ` <small>· up to ${Prices.fmt({ usd: hi })} by version</small>` : ''}`;
+}
+// After a scan: load the price of every possible match, then show them in the result and the list
+async function priceScanResults(results) {
+  const ids = results.map(c => c.id).filter(id => !/^virtual-/.test(id));
+  try { await loadPrices(ids); } catch (e) { /* show what loaded */ }
+  if (lastResults !== results) return; // a newer scan replaced these
+  document.querySelectorAll('#scanResult [data-price-id]').forEach(el => {
+    const c = results.find(x => x.id === el.dataset.priceId);
+    if (c) el.innerHTML = scanPriceText(c);
+  });
+  document.querySelectorAll('#results .card').forEach(tile => {
+    const c = results.find(x => x.id === tile.dataset.id);
+    if (!c) return;
+    const best = tile.classList.contains('best');
+    tile.outerHTML = cardTile(c, 'results');
+    if (best) document.querySelector(`#results .card[data-id="${CSS.escape(c.id)}"]`)?.classList.add('best');
+  });
+}
 function renderScanResult(res, fromCamera) {
   const box = $('#scanResult');
   const c = res?.results?.[0];
@@ -503,6 +531,7 @@ function renderScanResult(res, fromCamera) {
           ${cardImage(o) ? `<div class="sr-img"><img src="${esc(cardImage(o))}" alt="" data-sr="zoom">${imgTags(o)}</div>` : ''}
           <b>${esc(o.name)}</b>
           <small>${esc(o.setName)}<br>${esc(o.localId)}${o.setTotal ? '/' + o.setTotal : ''}</small>
+          <span class="sr-price" data-price-id="${esc(o.id)}">${scanPriceText(o)}</span>
           <button class="primary" data-sr="add"><span>Add</span></button>
         </div>`).join('')}</div>
       <div class="sr-foot">${others > 2 ? `<button class="sr-others" data-sr="others">See all ${res.results.length} possible matches ↓</button>` : ''}
@@ -517,6 +546,7 @@ function renderScanResult(res, fromCamera) {
         <span class="sr-label ${res.confident ? 'ok' : 'check'}">${res.confident ? 'Match found' : 'Most likely — please check'}</span>
         <b>${esc(c.name)}</b>
         <span>${esc(c.setName)} · ${esc(c.localId)}${c.setTotal ? '/' + c.setTotal : ''}</span>
+        <span class="sr-price" data-price-id="${esc(c.id)}">${scanPriceText(c)}</span>
         <span class="sr-own" id="srOwn">${own ? `You own ${own}` : 'Not in your collection yet'}</span>
       </div>
     </div>
@@ -669,6 +699,7 @@ async function recognizeCard(canvas, { steps = false, fromCamera = false } = {})
     const n = res.results.length;
     $('#results').innerHTML = res.results.map(c => cardTile(c, 'results')).join('');
     if (res.confident) $('#results .card')?.classList.add('best');
+    priceScanResults(res.results);
     if (steps) {
       // The answer appears in the scanner with Add buttons; the full list stays below
       renderScanResult(res, fromCamera);

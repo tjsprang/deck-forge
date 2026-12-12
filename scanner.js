@@ -438,7 +438,13 @@ function locateCard(src) {
   const byColour = autoCropCard(src);
   if (byColour !== src) return { canvas: byColour, method: 'colour' };
   const quad = findCardQuad(src);
-  if (quad) return { canvas: cropQuad(src, quad), method: 'edges', quad };
+  // A picture that is already just the card (an uploaded card image, or a card filling the
+  // camera frame): its outer edge is the picture's own edge, so the lines found are the card's
+  // inner border — cropping to them would cut off the name. Keep the whole picture then.
+  const r0 = src.height / src.width;
+  const nearFull = quad && quad.angle === 0 && r0 > 1.3 && r0 < 1.5 &&
+    quad.l / quad.W < 0.06 && 1 - quad.r / quad.W < 0.06 && quad.t / quad.H < 0.06 && 1 - quad.b / quad.H < 0.06;
+  if (quad && !nearFull) return { canvas: cropQuad(src, quad), method: 'edges', quad };
   const ratio = src.height / src.width;
   if (ratio > 1.25 && ratio < 1.55) return { canvas: src, method: 'frame' };
   let w = src.width, h = w * CARD_RATIO_S;
