@@ -4,7 +4,7 @@
 //  - Card pictures: cached as you view them, so your collection still shows offline.
 //  - Card database / tournament / price lookups always go to the network (they're live data;
 //    the app keeps its own copies of what it needs in browser storage).
-const VERSION = 'v15'; // bump with the ?v= value in index.html on each release
+const VERSION = 'v16'; // bump with the ?v= value in index.html on each release
 const APP_CACHE = `deck-forge-app-${VERSION}`;
 const IMG_CACHE = 'deck-forge-images';
 const APP_FILES = [
@@ -34,7 +34,9 @@ self.addEventListener('fetch', event => {
   if (url.origin === self.location.origin) {
     event.respondWith((async () => {
       try {
-        const res = await fetch(req);
+        // Always ask the server (a quick "not modified" when nothing changed): the browser's own
+        // 10-minute cache used to hand out the old page right after an update
+        const res = await (req.mode === 'navigate' ? fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }) : fetch(req, { cache: 'no-cache' }));
         if (res.ok) { const c = await caches.open(APP_CACHE); c.put(stripVersion(req), res.clone()); }
         return res;
       } catch (e) {

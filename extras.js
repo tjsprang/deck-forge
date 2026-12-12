@@ -416,7 +416,12 @@ async function refreshPrices({ force = false, onProgress } = {}) {
   const all = Prices.load();
   const stale = ids.filter(id => !all[id] || Date.now() - all[id].at > 20 * 3600e3 || force);
   let done = 0;
-  await mapLimitC(stale, 3, async id => { fullCardCache.delete(id); await fetchCardFull(id); onProgress?.(++done, stale.length); if (done % 25 === 0) Prices.save(); });
+  await mapLimitC(stale, force ? 4 : 2, async id => {
+    // Stay out of the way: a scan's own price lookups go first
+    while (!force && (window.__priceHold || 0) > Date.now()) await new Promise(r => setTimeout(r, 400));
+    if (Prices.get(id) && Date.now() - Prices.load()[id].at < 20 * 3600e3 && !force) { onProgress?.(++done, stale.length); return; }
+    fullCardCache.delete(id); await fetchCardFull(id); onProgress?.(++done, stale.length); if (done % 25 === 0) Prices.save();
+  });
   Prices.save();
   s.lastRefresh = day; PriceAlerts.save();
   try { ValueHistory.record(Collection.versionEntries()); } catch (e) { /* ignore */ }

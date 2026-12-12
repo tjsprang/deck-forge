@@ -407,6 +407,7 @@ async function fetchCardFull(id) {
         return { card, raw };
       } catch (e) { await new Promise(res => setTimeout(res, 700 * (attempt + 1))); }
     }
+    fullCardCache.delete(id); // failed (server busy): let the next request try again
     return null;
   })();
   fullCardCache.set(id, p);

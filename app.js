@@ -478,9 +478,9 @@ $('#scanAgainBtn').addEventListener('click', scanAnother);
 // to the collection unless you tap one.
 // Value of a possible match: Near Mint market price, and the range when its versions differ
 // (e.g. "$0.25 · up to $1.59 by version")
-function scanPriceText(card) {
+function scanPriceText(card, tried = false) {
   const p = Prices.get(card.id);
-  if (!p) return '<span class="spinner"></span>Loading price…';
+  if (!p) return tried ? '<span class="none">Price didn’t load</span> <button class="linkish" data-sr="price-retry">Retry</button>' : '<span class="spinner"></span>Loading price…';
   const vals = Object.values(p.versions || {}).map(v => Prices.value(v)).filter(v => v != null);
   const base = Prices.value(p) ?? (vals.length ? Math.min(...vals) : null);
   if (base == null) return '<span class="none">No price listed</span>';
@@ -490,11 +490,14 @@ function scanPriceText(card) {
 // After a scan: load the price of every possible match, then show them in the result and the list
 async function priceScanResults(results) {
   const ids = results.map(c => c.id).filter(id => !/^virtual-/.test(id));
+  // The scan's prices go first: the daily background price refresh waits meanwhile
+  window.__priceHold = Date.now() + 30000;
   try { await loadPrices(ids); } catch (e) { /* show what loaded */ }
+  window.__priceHold = 0;
   if (lastResults !== results) return; // a newer scan replaced these
   document.querySelectorAll('#scanResult [data-price-id]').forEach(el => {
     const c = results.find(x => x.id === el.dataset.priceId);
-    if (c) el.innerHTML = scanPriceText(c);
+    if (c) el.innerHTML = scanPriceText(c, true);
   });
   document.querySelectorAll('#results .card').forEach(tile => {
     const c = results.find(x => x.id === tile.dataset.id);
@@ -571,6 +574,10 @@ $('#scanResult').addEventListener('click', e => {
   const b = e.target.closest('[data-sr]');
   if (!b) return;
   if (b.dataset.sr === 'wrong') return openReport();
+  if (b.dataset.sr === 'price-retry') {
+    document.querySelectorAll('#scanResult [data-price-id]').forEach(el => { if (!Prices.get(el.dataset.priceId)) el.innerHTML = '<span class="spinner"></span>Loading price…'; });
+    return priceScanResults(lastResults);
+  }
   // Which card: a choice tile (when picking between printings) or the single match
   const choice = b.closest('.sr-choice');
   const id = choice ? choice.dataset.id : $('#scanResult').dataset.id;
@@ -680,6 +687,7 @@ $('#photoInput').addEventListener('change', e => {
 
 async function recognizeCard(canvas, { steps = false, fromCamera = false } = {}) {
   const status = $('#resultsStatus');
+  window.__priceHold = Date.now() + 60000; // pause the background price refresh while scanning
   setStatus(status, steps ? '' : spin('Reading card…'));
   $('#results').innerHTML = '';
   try {
@@ -1440,6 +1448,8 @@ $('#results').innerHTML = `<div class="empty getting-started">
 // ---------- Init ----------
 Collection.load();
 updateCount();
+// Which version of the app is running (shown in the account window)
+$('#appVer').textContent = `App version ${document.querySelector('script[src*="app.js"]')?.src.split('v=')[1] || '?'}`;
 renderScanHistory();
 // Today's value point, from prices already saved on this device (no downloads)
 setTimeout(() => { try { ValueHistory.record(Collection.versionEntries()); } catch (e) { /* ignore */ } }, 1500);
